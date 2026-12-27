@@ -28,6 +28,7 @@ describe("MCP 服务", () => {
       "globe_net_status",
       "globe_tunnel_start",
       "globe_eks_login",
+      "globe_logs",
     ]);
 
     const result = await client.callTool({ name: "ping", arguments: {} });

@@ -1,6 +1,6 @@
 # Globe Tools MCP 实施计划
 
-先交付生产 `pd` 的只读网络诊断和 EKS 登录，供值班查看生产；再交付按应用查日志；最后加入按需的资源查询。每期独立验收，不在第一期实现后续工具。当前只启用 `pd`。环境名保留为参数，其他环境以后再加。
+先交付生产 `pd` 的只读网络诊断和 EKS 登录，供值班查看生产；再交付 Clairvoyance 历史日志查询。按需的资源查询等实际用到再做。每期独立验收。当前只启用 `pd`。环境名保留为参数，其他环境以后再加。不提供 `kubectl logs` 这类实时容器日志工具。
 
 ## 技术选型
 
@@ -36,24 +36,21 @@
 
 **验收：** 用本地仿真测试输入解析、超时、错误映射、凭证不外泄及隔离 kubeconfig；用生产 `pd` 做一次只读端到端验收。错误账号或角色用假数据测。网络检查不触发无关连接；用户原有 kubeconfig 和当前 context 不变。验收只确认能查看，不在生产上做写操作。
 
-## 第二期：按应用查日志
+## 第二期：Clairvoyance 日志
 
-- `globe_logs(env, app, since, pattern, limit)`：仅查询目标 namespace 内指定应用的容器。默认最近 15 分钟、最多 100 行；上限 200 行，并设置查询时间、Pod 数和输出字节上限。`pattern` 先用字面量匹配，支持 trace ID；不提供 `logs -f`。
-- 按应用确定容器；`lf-orchestration` 显式指定同名容器。返回时间戳、Pod、容器和匹配行；说明是否截断，以及哪些 Pod 因上限或错误没有覆盖。
-- 对已知凭证格式和敏感字段脱敏；日志视为不可信数据。应用没有安全的输出格式时，不默认透传其原始日志。
+- `globe_logs(env, pattern, app, since, limit)`：查该环境在 Clairvoyance / Loki 里的历史日志。`pd` 的数据源是 `logs-com-aws-prod`，namespace 来自 `GLOBE_PD_NAMESPACE`。调用方不能传入任意 LogQL、数据源或 URL。
+- `pattern` 和 `app` 至少给一个。`pattern` 按字面量匹配，用来搜 trace ID。默认最近 15 分钟、最多 100 行；上限 200 行，时间范围最多 6 小时，并限制返回字节数。
+- 返回时间戳、app、pod、container 和匹配行；标明是否截断。对已知凭证格式脱敏。Clairvoyance 登录态只从本机 `.env` 的 `GLOBE_CLAIRVOYANCE_Host_GCP_IAP_AUTH_TOKEN` 和 `GLOBE_CLAIRVOYANCE_GRAFANA_SESSION` 读取，由服务拼成 Cookie，不经过对话，也不从浏览器里偷 cookie。
+- Clairvoyance 前面有 Google IAP，后面是 Grafana Okta。未登录或凭证失效时返回稳定错误码，让用户更新 `.env` 后重启 MCP。
 
-**验收：** 用固定日志验证匹配、脱敏、截断和多 Pod 部分失败；在 `pd` 对 `lf-orchestration` 做一次限量只读查询。记录同一任务用 MCP 和手工查询各自的工具调用次数、输出大小和耗时。
+**验收：** 用假 HTTP 响应验证查询构造、缺凭证、认证失败、截断和脱敏；在 `pd` 用一条已知 trace 或字面量做一次限量只读查询。
 
-## 第三期：按需查资源
+## 以后按需再做
 
-- **Kubernetes：** 提供固定查询：Pod 状态、近期事件、Pod CPU/内存。先做 `get` / `top` 的窄接口；不提供任意 `exec`。确实需要运行中配置时，单独加指定应用和字段的读取，只返回主机、端口等非敏感字段。
-- **Redis / Valkey：** 先核实运行中服务用的是 COM 还是 DLM，再访问对应目标；提供定量 `INFO` 和有上限的慢日志/客户端摘要。慢日志参数和客户端原文不返回，不提供任意 Redis 命令。
-- **Aurora PostgreSQL：** 只提供活动概览、阻塞关系、慢查询统计等固定诊断，默认不回传原始 SQL；用只读事务、10 秒语句超时及行数限制。不提供任意 SQL，不持久化数据库密码。
-
-**验收：** 在 `pd` 上每个资源独立验证；查 Pod 不连数据库，查 COM Redis 不探测 DLM 或 Aurora。对缺权限、超时和结果超限分别测试，不能把失败包装成空结果。生产查询保持只读和行数、时间上限。
+- Kubernetes / Redis / Aurora 的固定只读查询，等实际用到再加。
+- CloudWatch / AWS Health、Cassandra CQL 和 Kafka 同样按需再加。
 
 ## 后续与交付
 
-- Clairvoyance / Grafana、CloudWatch / AWS Health、Cassandra CQL 和 Kafka 不在前三期。Clairvoyance 优先验证查询 API 和可用权限，再设计有时间范围、数据源和输出大小约束的工具。
-- 每期只注册已交付的工具。安装与运行说明随首期落地，实际安装路径不硬编码在仓库中。
+- 每期只注册已交付的工具。安装与运行说明随已交付能力更新，实际安装路径不硬编码在仓库中。
 - 调查说明按已上线能力逐步缩短，保留选工具规则和 MCP 不可用时的手工路径。值班查看生产时默认走 `pd`。以同一调查任务的输出 token（客户端可测时）、调用轮数和耗时衡量收益，不把工具数当成省 token 的指标。

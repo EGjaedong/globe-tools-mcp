@@ -37,6 +37,8 @@ Redis 或 Aurora 不通时，由 `globe_tunnel_start` 启动对应转发。需�
 
 当前的 `globe_net_status` 对 EKS 只检查直连，不能用它判断 SOCKS 路径是否可用。EKS 是否可登录以 `globe_eks_login` 为准。
 
+历史日志用 `globe_logs` 查 Clairvoyance，不查 `kubectl logs`。`pd` 的数据源是 `logs-com-aws-prod`。`pattern` 和 `app` 至少给一个，默认最近 15 分钟、最多 100 行。Clairvoyance 登录态分别写在 `.env` 的 `GLOBE_CLAIRVOYANCE_Host_GCP_IAP_AUTH_TOKEN` 和 `GLOBE_CLAIRVOYANCE_GRAFANA_SESSION`。MCP 会把它们拼成请求 Cookie。更新后要重启 MCP。不要把这些值发到对话里。
+
 ## 本机 kubectl 走 SOCKS
 
 MCP 登录写的是独立文件 `~/.kube/globe-mcp.yaml`，已经带了 `socks5://127.0.0.1:1080`。你自己在终端里用默认 kubeconfig 查生产时，需要给**生产这一个 cluster**加上同样的代理。`proxy-url` 只作用在被改的那个 cluster 上，`nft`、`dv`、`orbstack` 等其他 context 不会跟着走 SOCKS。
