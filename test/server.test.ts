@@ -22,7 +22,13 @@ describe("MCP 服务", () => {
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
 
     const listed = await client.listTools();
-    expect(listed.tools.map((tool) => tool.name)).toEqual(["ping"]);
+    expect(listed.tools.map((tool) => tool.name)).toEqual([
+      "ping",
+      "globe_env_config",
+      "globe_net_status",
+      "globe_tunnel_start",
+      "globe_eks_login",
+    ]);
 
     const result = await client.callTool({ name: "ping", arguments: {} });
     expect(result.isError).not.toBe(true);

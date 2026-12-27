@@ -1,0 +1,42 @@
+#!/bin/bash
+# Start one environment's UTM SSH access:
+#   1. SOCKS proxy on 127.0.0.1:1080
+#   2. that environment's tunnel, if its forwards are configured
+# Usage: scripts/utm-up [env]
+# env defaults to pd.
+# For transparent routing, run scripts/utm-vpn [env] separately.
+# Close database forwards later with: scripts/utm-tunnel stop [env]
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=utm-env.sh
+source "$BIN_DIR/utm-env.sh"
+
+UTM_HOST="zhihenghe@192.168.64.2"
+SOCKS_PORT="1080"
+ENV_NAME="$(utm_env_name "${1:-pd}")"
+ENV_FILE="$(utm_default_env_file)"
+utm_load_globe_env "$ENV_FILE"
+
+socks_listening() {
+  lsof -nP -iTCP:"$SOCKS_PORT" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+if socks_listening; then
+  echo "SOCKS proxy already listening on 127.0.0.1:${SOCKS_PORT}."
+else
+  ssh -D "$SOCKS_PORT" -N -f \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    "$UTM_HOST"
+  echo "SOCKS proxy started: 127.0.0.1:${SOCKS_PORT} -> ${UTM_HOST}"
+fi
+
+if [[ -n "$(utm_var "$ENV_NAME" "COM_REDIS_PORT")" || -n "$(utm_var "$ENV_NAME" "AURORA_PORT")" ]]; then
+  "$BIN_DIR/utm-tunnel" start "$ENV_NAME"
+else
+  echo "$ENV_NAME 还没有配置本地转发，跳过 utm-tunnel。"
+fi
+
+echo "SOCKS 和已配置的转发留在后台。关闭数据库转发：scripts/utm-tunnel stop ${ENV_NAME}"

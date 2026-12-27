@@ -1,0 +1,94 @@
+#!/bin/bash
+# Add or remove SOCKS proxy-url on one environment's cluster in the default kubeconfig.
+# Usage: scripts/kube-socks {on|off|status} [env]
+# env defaults to pd.
+# Only that cluster is changed. Other contexts keep their own servers.
+# This does not start or stop the SOCKS proxy; use scripts/utm-up for that.
+# MCP's isolated kubeconfig ~/.kube/globe-mcp.yaml is not modified.
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=utm-env.sh
+source "$BIN_DIR/utm-env.sh"
+
+ACTION="${1:-status}"
+ENV_NAME="$(utm_env_name "${2:-pd}")"
+ENV_FILE="$(utm_default_env_file)"
+KUBECONFIG_PATH="${KUBECONFIG:-$HOME/.kube/config}"
+PROXY_URL="socks5://127.0.0.1:1080"
+KUBECTL_BIN="${GLOBE_KUBECTL_BIN:-/usr/local/bin/kubectl}"
+
+utm_load_globe_env "$ENV_FILE"
+
+CLUSTER_NAME="$(utm_var "$ENV_NAME" "CLUSTER")"
+if [[ -z "$CLUSTER_NAME" ]]; then
+  echo "$ENV_NAME 还没有配置 GLOBE_$(printf '%s' "$ENV_NAME" | tr '[:lower:]' '[:upper:]')_CLUSTER。" >&2
+  exit 1
+fi
+
+if [[ ! -x "$KUBECTL_BIN" ]]; then
+  echo "找不到 kubectl: $KUBECTL_BIN" >&2
+  exit 1
+fi
+
+if [[ ! -f "$KUBECONFIG_PATH" ]]; then
+  echo "找不到 kubeconfig: $KUBECONFIG_PATH" >&2
+  exit 1
+fi
+
+find_cluster() {
+  local name
+  while IFS= read -r name; do
+    [[ -z "$name" || "$name" == "NAME" ]] && continue
+    if [[ "$name" == "$CLUSTER_NAME" || "$name" == *"cluster/${CLUSTER_NAME}" ]]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done < <("$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" config get-clusters)
+  return 1
+}
+
+cluster_proxy() {
+  local cluster="$1"
+  "$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" config view --raw \
+    -o jsonpath="{.clusters[?(@.name==\"${cluster}\")].cluster.proxy-url}"
+}
+
+CLUSTER="$(find_cluster)" || {
+  echo "默认 kubeconfig 里没有 $ENV_NAME 的集群 $CLUSTER_NAME。" >&2
+  exit 1
+}
+
+case "$ACTION" in
+  on)
+    "$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" config set-cluster "$CLUSTER" --proxy-url="$PROXY_URL" >/dev/null
+    echo "$CLUSTER"
+    echo "proxy-url: $PROXY_URL"
+    echo "只改了这一个 cluster。其他 context 不受影响。"
+    echo "kubectl 访问该集群前，先保证 127.0.0.1:1080 在听，例如 scripts/utm-up ${ENV_NAME}。"
+    ;;
+  off)
+    current="$(cluster_proxy "$CLUSTER")"
+    if [[ -z "$current" ]]; then
+      echo "$CLUSTER 没有配置 proxy-url。"
+      exit 0
+    fi
+    "$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" config unset "clusters.${CLUSTER}.proxy-url" >/dev/null
+    echo "$CLUSTER"
+    echo "已删除 proxy-url。"
+    ;;
+  status)
+    current="$(cluster_proxy "$CLUSTER")"
+    echo "kubeconfig: $KUBECONFIG_PATH"
+    echo "cluster: $CLUSTER"
+    if [[ -n "$current" ]]; then
+      echo "proxy-url: $current"
+    else
+      echo "proxy-url: (none)"
+    fi
+    ;;
+  *)
+    echo "Usage: scripts/kube-socks {on|off|status} [env]" >&2
+    exit 2
+    ;;
+esac

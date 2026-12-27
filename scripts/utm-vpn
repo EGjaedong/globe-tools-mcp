@@ -1,0 +1,31 @@
+#!/bin/bash
+# Route one environment's CIDRs through the UTM VM.
+# Usage: scripts/utm-vpn [env]
+# env defaults to pd. CIDRs come from GLOBE_<ENV>_VPN_CIDRS.
+# Do NOT add --dns or 100.64.0.0/10.
+# Stop with Ctrl-C.
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=utm-env.sh
+source "$BIN_DIR/utm-env.sh"
+
+ENV_NAME="$(utm_env_name "${1:-pd}")"
+ENV_FILE="$(utm_default_env_file)"
+utm_load_globe_env "$ENV_FILE"
+
+CIDRS="$(utm_var "$ENV_NAME" "VPN_CIDRS")"
+if [[ -z "$CIDRS" ]]; then
+  echo "$ENV_NAME 还没有配置 GLOBE_$(printf '%s' "$ENV_NAME" | tr '[:lower:]' '[:upper:]')_VPN_CIDRS，未启动 VPN。" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2206
+CIDR_ARGS=($CIDRS)
+
+exec /opt/homebrew/bin/sshuttle \
+  -r zhihenghe@192.168.64.2 \
+  -x 192.168.64.0/24 \
+  --python /usr/bin/python3 \
+  -v \
+  "${CIDR_ARGS[@]}"

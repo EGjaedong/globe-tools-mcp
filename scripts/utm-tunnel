@@ -1,0 +1,105 @@
+#!/bin/bash
+# Local SSH port-forwards through the UTM VM.
+# Usage: scripts/utm-tunnel {start|stop|status} [env]
+# env defaults to pd. Forwards come from GLOBE_<ENV>_* in the project .env.
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=utm-env.sh
+source "$BIN_DIR/utm-env.sh"
+
+UTM_HOST="zhihenghe@192.168.64.2"
+ACTION="${1:-status}"
+ENV_NAME="$(utm_env_name "${2:-pd}")"
+ENV_FILE="$(utm_default_env_file)"
+CTL_SOCK="$HOME/.ssh/utm-tunnel-${ENV_NAME}.sock"
+LEGACY_SOCK="$HOME/.ssh/utm-tunnel.sock"
+
+utm_load_globe_env "$ENV_FILE"
+
+local_host() {
+  local target="$1"
+  local value
+  value="$(utm_var "$ENV_NAME" "${target}_HOST")"
+  printf '%s\n' "${value:-127.0.0.1}"
+}
+
+build_forwards() {
+  FORWARDS=()
+  FORWARD_DESC=()
+  local target local_h local_p remote_h remote_p
+  for target in COM_REDIS AURORA; do
+    local_h="$(local_host "$target")"
+    local_p="$(utm_var "$ENV_NAME" "${target}_PORT")"
+    remote_h="$(utm_var "$ENV_NAME" "${target}_REMOTE_HOST")"
+    remote_p="$(utm_var "$ENV_NAME" "${target}_REMOTE_PORT")"
+    if [[ -z "$local_p" && -z "$remote_h" && -z "$remote_p" ]]; then
+      continue
+    fi
+    if [[ -z "$local_p" || -z "$remote_h" || -z "$remote_p" ]]; then
+      echo "$ENV_NAME 的 $target 转发配置不完整，需要 HOST、PORT、REMOTE_HOST、REMOTE_PORT。" >&2
+      exit 1
+    fi
+    FORWARDS+=(-L "${local_h}:${local_p}:${remote_h}:${remote_p}")
+    FORWARD_DESC+=("  ${target}: ${local_h}:${local_p} -> ${remote_h}:${remote_p}")
+  done
+  if [[ "${#FORWARDS[@]}" -eq 0 ]]; then
+    echo "$ENV_NAME 还没有配置 Redis 或 Aurora 转发。" >&2
+    exit 1
+  fi
+}
+
+stop_sock() {
+  local sock="$1"
+  if [[ -S "$sock" ]] && ssh -S "$sock" -O exit "$UTM_HOST" 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+case "$ACTION" in
+  start)
+    build_forwards
+    if ssh -S "$CTL_SOCK" -O check "$UTM_HOST" 2>/dev/null; then
+      echo "utm-tunnel ${ENV_NAME} is already running."
+      exit 0
+    fi
+    mkdir -p "$HOME/.ssh"
+    ssh -f -N -M -S "$CTL_SOCK" \
+      -o ExitOnForwardFailure=yes \
+      -o ServerAliveInterval=30 \
+      -o ServerAliveCountMax=3 \
+      "${FORWARDS[@]}" \
+      "$UTM_HOST"
+    echo "utm-tunnel ${ENV_NAME} started:"
+    printf '%s\n' "${FORWARD_DESC[@]}"
+    ;;
+  stop)
+    stopped=0
+    if stop_sock "$CTL_SOCK"; then
+      echo "utm-tunnel ${ENV_NAME} stopped."
+      stopped=1
+    fi
+    if stop_sock "$LEGACY_SOCK"; then
+      echo "legacy utm-tunnel stopped."
+      stopped=1
+    fi
+    if [[ "$stopped" -eq 0 ]]; then
+      echo "utm-tunnel ${ENV_NAME} is not running."
+    fi
+    ;;
+  status)
+    if ssh -S "$CTL_SOCK" -O check "$UTM_HOST" 2>/dev/null; then
+      echo "utm-tunnel ${ENV_NAME} is running."
+    elif ssh -S "$LEGACY_SOCK" -O check "$UTM_HOST" 2>/dev/null; then
+      echo "legacy utm-tunnel is running."
+    else
+      echo "utm-tunnel ${ENV_NAME} is not running."
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Usage: scripts/utm-tunnel {start|stop|status} [env]"
+    exit 2
+    ;;
+esac

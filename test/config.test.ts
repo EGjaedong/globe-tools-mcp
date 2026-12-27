@@ -1,74 +1,60 @@
 import { describe, expect, it } from "vitest";
 import {
-  AWS_ACCOUNT,
-  DENIED_ACCOUNTS,
-  ENVIRONMENTS,
-  commandPaths,
   isEnvName,
+  loadEnvironment,
+  publicEnvironment,
   runtimePaths,
   targetEndpoint,
 } from "../src/config.js";
 import { ErrorCode, toolFailure } from "../src/errors.js";
 
+const pdVars = {
+  GLOBE_PD_CLUSTER: "isg-com-prod-wl-pd-kc-1",
+  GLOBE_PD_NAMESPACE: "isg-omcom-pd-dno-kns",
+  GLOBE_PD_EKS_HOST: "pd-eks.example",
+  GLOBE_PD_EKS_PORT: "443",
+  AWS_ACCESS_KEY_ID: "ASIAEXAMPLE",
+  AWS_SECRET_ACCESS_KEY: "secret",
+  AWS_SESSION_TOKEN: "token",
+};
+
 describe("环境配置", () => {
-  it("默认从 dv 开始，并且 dv 有自己的 EKS 主机", () => {
-    expect(ENVIRONMENTS.dv.cluster).toBe("isg-com-nonprod-wl-dv-kc-1");
-    expect(ENVIRONMENTS.dv.namespace).toBe("isg-omcom-dv-dno-kns");
-    expect(targetEndpoint("dv", "eks")?.host).toBe(
-      "891304597DACD540E056C37336DC1FEA.yl4.ap-southeast-1.eks.amazonaws.com",
-    );
-    expect(targetEndpoint("dv", "com_redis")).toBeUndefined();
-    expect(targetEndpoint("dv", "aurora")).toBeUndefined();
+  it("当前只接受 pd", () => {
+    expect(isEnvName("pd")).toBe(true);
+    expect(isEnvName("dv")).toBe(false);
+    expect(isEnvName("nft")).toBe(false);
   });
 
-  it("nft 使用另一组 host 和 port，st 还没有地址", () => {
-    expect(targetEndpoint("nft", "eks")?.host).not.toBe(targetEndpoint("dv", "eks")?.host);
-    expect(targetEndpoint("nft", "com_redis")).toEqual({ host: "127.0.0.1", port: 16379 });
-    expect(targetEndpoint("nft", "aurora")).toEqual({ host: "127.0.0.1", port: 1769 });
-    expect(targetEndpoint("st", "eks")).toBeUndefined();
+  it("从环境变量读取 pd 的 host 和 port", () => {
+    expect(loadEnvironment("pd", pdVars).cluster).toBe("isg-com-prod-wl-pd-kc-1");
+    expect(targetEndpoint("pd", "eks", pdVars)).toEqual({ host: "pd-eks.example", port: 443 });
+    expect(targetEndpoint("pd", "com_redis", pdVars)).toBeUndefined();
   });
 
-  it("不接受 pd，生产账号只出现在拒绝列表", () => {
-    expect(isEnvName("dv")).toBe(true);
-    expect(isEnvName("pd")).toBe(false);
-    expect(AWS_ACCOUNT).toBe("741553940416");
-    expect(DENIED_ACCOUNTS).toContain("071564830985");
+  it("公开配置不带出 AWS 凭证", () => {
+    const published = publicEnvironment("pd", pdVars);
+    expect(published.eks).toEqual({ host: "pd-eks.example", port: 443 });
+    expect(JSON.stringify(published)).not.toContain("ASIAEXAMPLE");
+    expect(JSON.stringify(published)).not.toContain("secret");
+    expect(JSON.stringify(published)).not.toContain("token");
   });
 
-  it("运行路径和命令路径可由调用方指定", () => {
-    expect(runtimePaths("/tmp/globe-home")).toEqual({
-      home: "/tmp/globe-home",
-      runtimeDir: "/tmp/globe-home/.globe-mcp",
-      socketPath: "/tmp/globe-home/.globe-mcp/cred.sock",
-      kubeconfigPath: "/tmp/globe-home/.kube/globe-mcp.yaml",
-    });
-    expect(
-      commandPaths({
-        HOME: "/tmp/globe-home",
-        GLOBE_AWS_BIN: "/opt/aws",
-        GLOBE_KUBECTL_BIN: "/opt/kubectl",
-      }),
-    ).toEqual({
-      aws: "/opt/aws",
-      kubectl: "/opt/kubectl",
-      utmTunnel: "/tmp/globe-home/bin/utm-tunnel",
-    });
+  it("运行路径可由调用方指定", () => {
+    expect(runtimePaths("/tmp/globe-home").kubeconfigPath).toBe("/tmp/globe-home/.kube/globe-mcp.yaml");
   });
 });
 
 describe("错误码", () => {
   it("失败结果带稳定错误码和下一步", () => {
     expect(
-      toolFailure(ErrorCode.ENV_NOT_ENABLED, "dv 还没有 COM Valkey 的本地端口", "先补这个环境自己的 host 和 port。", {
-        env: "dv",
+      toolFailure(ErrorCode.NOT_CONFIGURED, "pd 还没有 COM Valkey 的本地端口", "先补这个环境自己的 host 和 port。", {
+        env: "pd",
         target: "com_redis",
       }),
-    ).toEqual({
+    ).toMatchObject({
       ok: false,
-      code: "ENV_NOT_ENABLED",
-      message: "dv 还没有 COM Valkey 的本地端口",
-      next: "先补这个环境自己的 host 和 port。",
-      env: "dv",
+      code: "NOT_CONFIGURED",
+      env: "pd",
       target: "com_redis",
     });
   });

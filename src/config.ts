@@ -1,20 +1,11 @@
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-/** 非生产账号。生产账号不进入这张表。 */
-export const AWS_ACCOUNT = "741553940416";
+export const DEFAULT_ENV = "pd" as const;
 
-/** Access portal 上的权限集名称。STS 里的实际角色名在登录时再核对。 */
-export const AWS_ROLE_NAME = "AC2-ISG-OMCOM-NPD-CORE-EKSWO";
-
-export const DENIED_ACCOUNTS = ["071564830985"] as const;
-
-export const AWS_REGION = "ap-southeast-1";
-
-/** EKS 走 utm-vpn 的网段。dv、st、nft 共用这条路径，主机和端口按环境分开。 */
-export const EKS_CIDR = "10.190.0.0/16";
-
-export const ENV_NAMES = ["dv", "st", "nft"] as const;
+/** 当前只启用 pd。以后加环境时，仍用同一套 GLOBE_<ENV>_* 变量。 */
+export const ENV_NAMES = ["pd"] as const;
 
 export type EnvName = (typeof ENV_NAMES)[number];
 
@@ -22,74 +13,111 @@ export const TARGET_NAMES = ["eks", "com_redis", "aurora"] as const;
 
 export type TargetName = (typeof TARGET_NAMES)[number];
 
+export const AWS_REGION = "ap-southeast-1";
+
 export type TcpEndpoint = {
   host: string;
   port: number;
 };
 
-export type EksEndpoint = TcpEndpoint & {
-  cidr: string;
-};
-
 export type EnvConfig = {
   env: EnvName;
-  region: typeof AWS_REGION;
-  cluster: string;
-  namespace: string;
+  region: string;
+  cluster?: string;
+  namespace?: string;
   context: string;
-  eks?: EksEndpoint;
-  forwards?: Partial<Record<Exclude<TargetName, "eks">, TcpEndpoint>>;
-};
-
-export const ENVIRONMENTS: Record<EnvName, EnvConfig> = {
-  dv: {
-    env: "dv",
-    region: AWS_REGION,
-    cluster: "isg-com-nonprod-wl-dv-kc-1",
-    namespace: "isg-omcom-dv-dno-kns",
-    context: "globe-dv",
-    eks: {
-      host: "891304597DACD540E056C37336DC1FEA.yl4.ap-southeast-1.eks.amazonaws.com",
-      port: 443,
-      cidr: EKS_CIDR,
-    },
-  },
-  st: {
-    env: "st",
-    region: AWS_REGION,
-    cluster: "isg-com-nonprod-wl-st-kc-1",
-    namespace: "isg-omcom-st-dno-kns",
-    context: "globe-st",
-  },
-  nft: {
-    env: "nft",
-    region: AWS_REGION,
-    cluster: "isg-com-nonprod-wl-nft-kc-1",
-    namespace: "isg-omcom-nft-dno-kns",
-    context: "globe-nft",
-    eks: {
-      host: "D56AC29569C0711D85D0B35E8E6E0A39.gr7.ap-southeast-1.eks.amazonaws.com",
-      port: 443,
-      cidr: EKS_CIDR,
-    },
-    forwards: {
-      com_redis: { host: "127.0.0.1", port: 16379 },
-      aurora: { host: "127.0.0.1", port: 1769 },
-    },
-  },
+  eks?: TcpEndpoint;
+  forwards: Partial<Record<Exclude<TargetName, "eks">, TcpEndpoint>>;
 };
 
 export function isEnvName(value: string): value is EnvName {
   return (ENV_NAMES as readonly string[]).includes(value);
 }
 
+function envKey(env: EnvName, suffix: string): string {
+  return `GLOBE_${env.toUpperCase()}_${suffix}`;
+}
+
+function readText(vars: NodeJS.ProcessEnv, key: string): string | undefined {
+  const value = vars[key]?.trim();
+  return value ? value : undefined;
+}
+
+function readPort(vars: NodeJS.ProcessEnv, key: string): number | undefined {
+  const raw = readText(vars, key);
+  if (!raw) {
+    return undefined;
+  }
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return undefined;
+  }
+  return port;
+}
+
+function readEndpoint(
+  vars: NodeJS.ProcessEnv,
+  env: EnvName,
+  target: TargetName,
+): TcpEndpoint | undefined {
+  const prefix = target.toUpperCase();
+  const host = readText(vars, envKey(env, `${prefix}_HOST`));
+  const port = readPort(vars, envKey(env, `${prefix}_PORT`));
+  if (!host || port === undefined) {
+    return undefined;
+  }
+  return { host, port };
+}
+
+/** 从进程环境读取某个环境的非密钥配置。AWS 凭证不从这里返回。 */
+export function loadEnvironment(env: EnvName, vars: NodeJS.ProcessEnv = process.env): EnvConfig {
+  const forwards: EnvConfig["forwards"] = {};
+  const comRedis = readEndpoint(vars, env, "com_redis");
+  const aurora = readEndpoint(vars, env, "aurora");
+  if (comRedis) {
+    forwards.com_redis = comRedis;
+  }
+  if (aurora) {
+    forwards.aurora = aurora;
+  }
+
+  return {
+    env,
+    region: readText(vars, envKey(env, "REGION")) ?? AWS_REGION,
+    cluster: readText(vars, envKey(env, "CLUSTER")),
+    namespace: readText(vars, envKey(env, "NAMESPACE")),
+    context: `globe-${env}`,
+    eks: readEndpoint(vars, env, "eks"),
+    forwards,
+  };
+}
+
 /** 该环境还没有自己的地址时返回 undefined。调用方不能改用另一个环境的 host 或 port。 */
-export function targetEndpoint(env: EnvName, target: TargetName): TcpEndpoint | undefined {
-  const config = ENVIRONMENTS[env];
+export function targetEndpoint(
+  env: EnvName,
+  target: TargetName,
+  vars: NodeJS.ProcessEnv = process.env,
+): TcpEndpoint | undefined {
+  const config = loadEnvironment(env, vars);
   if (target === "eks") {
     return config.eks;
   }
-  return config.forwards?.[target];
+  return config.forwards[target];
+}
+
+/** 给 agent 看的环境信息。不包含 AWS 凭证。 */
+export function publicEnvironment(env: EnvName, vars: NodeJS.ProcessEnv = process.env) {
+  const config = loadEnvironment(env, vars);
+  return {
+    env: config.env,
+    region: config.region,
+    cluster: config.cluster ?? null,
+    namespace: config.namespace ?? null,
+    context: config.context,
+    eks: config.eks ?? null,
+    com_redis: config.forwards.com_redis ?? null,
+    aurora: config.forwards.aurora ?? null,
+  };
 }
 
 export type RuntimePaths = {
@@ -120,6 +148,8 @@ export function commandPaths(env: NodeJS.ProcessEnv = process.env): CommandPaths
   return {
     aws: env.GLOBE_AWS_BIN || "/opt/homebrew/bin/aws",
     kubectl: env.GLOBE_KUBECTL_BIN || "/usr/local/bin/kubectl",
-    utmTunnel: env.GLOBE_UTM_TUNNEL_BIN || path.join(home, "bin", "utm-tunnel"),
+    utmTunnel:
+      env.GLOBE_UTM_TUNNEL_BIN ||
+      path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."), "scripts", "utm-tunnel"),
   };
 }
